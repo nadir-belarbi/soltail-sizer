@@ -5,6 +5,7 @@ import {
   executeJupiterOrder,
   fetchJupiterOrder,
   JupiterOrderError,
+  JupiterRateLimitError,
 } from "../src/server/jupiter.js";
 
 describe("CoinGecko Pro Onchain client", () => {
@@ -197,5 +198,60 @@ describe("Jupiter Swap v2 client", () => {
       router: "iris",
     });
     expect(JupiterOrderError).toBeDefined();
+  });
+
+  it("retries HTTP 429 on /swap/v2/order and succeeds when subsequent attempt returns 200", async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 429,
+        headers: new Headers(),
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          inAmount: "1000000",
+          outAmount: "50000000",
+          router: "iris",
+          transaction: null,
+        }),
+      } as Response);
+
+    const quote = await fetchJupiterOrder(
+      {
+        inputMint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        outputMint: "So11111111111111111111111111111111111111112",
+        amount: "1000000",
+      },
+      mockFetch as unknown as typeof fetch,
+      { minIntervalMs: 0, retryDelayMs: 1 },
+    );
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(quote.router).toBe("iris");
+  });
+
+  it("throws JupiterRateLimitError after exhausting 429 retries", async () => {
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 429,
+      headers: new Headers(),
+    } as Response);
+
+    await expect(
+      fetchJupiterOrder(
+        {
+          inputMint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          outputMint: "So11111111111111111111111111111111111111112",
+          amount: "1000000",
+        },
+        mockFetch as unknown as typeof fetch,
+        { minIntervalMs: 0, retryDelayMs: 1 },
+      ),
+    ).rejects.toBeInstanceOf(JupiterRateLimitError);
+
+    expect(mockFetch).toHaveBeenCalledTimes(3);
   });
 });
