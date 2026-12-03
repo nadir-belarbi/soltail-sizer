@@ -8,10 +8,12 @@ export type OhlcvCandle = [
 ];
 
 export type RiskTier = "LOW" | "MODERATE" | "HIGH" | "AVOID";
+export type LadderStatus = "PASS" | "CAUTION" | "AVOID";
 
 export interface LadderQuote {
   sizeUsd: number;
   impactPct?: number | null;
+  deviationPct?: number | null;
 }
 
 export interface SafeMaxSizeResult {
@@ -100,13 +102,43 @@ export function computeRealizedVolatilityPct(ohlcvList: readonly OhlcvCandle[]):
 }
 
 /**
- * Recommends the highest order size (USD) from a ladder of quotes that stays
- * at or below `maxImpactPct` and within 2% of pool USD reserves, along with a risk tier.
+ * Classifies a single ladder row status aligned with displayed columns:
+ * - AVOID: |deviationPct| > 4.0% OR poolImpactRatioPct > 5.0% OR quote unavailable
+ * - CAUTION: (|deviationPct| > 1.5% and <= 4.0%) OR (poolImpactRatioPct > 2.0% and <= 5.0%)
+ * - PASS: |deviationPct| <= 1.5% AND poolImpactRatioPct <= 2.0%
+ */
+export function classifyLadderRowStatus(
+  deviationPct: number | null | undefined,
+  poolImpactRatioPct: number,
+): LadderStatus {
+  if (
+    deviationPct === null ||
+    deviationPct === undefined ||
+    !Number.isFinite(deviationPct) ||
+    !Number.isFinite(poolImpactRatioPct)
+  ) {
+    return "AVOID";
+  }
+
+  const absDev = Math.abs(deviationPct);
+  if (absDev > 4.0 || poolImpactRatioPct > 5.0) {
+    return "AVOID";
+  }
+  if (absDev > 1.5 || poolImpactRatioPct > 2.0) {
+    return "CAUTION";
+  }
+  return "PASS";
+}
+
+/**
+ * Recommends the highest order size (USD) from a ladder of quotes that passes
+ * the impact/deviation thresholds and within 2% of pool USD reserves, along with a risk tier.
  */
 export function recommendSafeMaxSizeUsd(
   ladderQuotes: readonly LadderQuote[],
   reserveUsd: number,
   maxImpactPct = 1.5,
+  realizedVolatilityPct = 0,
 ): SafeMaxSizeResult {
   if (
     !Array.isArray(ladderQuotes) ||
@@ -120,27 +152,38 @@ export function recommendSafeMaxSizeUsd(
   }
 
   let bestSizeUsd = 0;
-  let bestImpactPct = 0;
+  let smallestQuoteSize = Number.POSITIVE_INFINITY;
+  let smallestQuoteAbsDev = 0;
 
   for (const quote of ladderQuotes) {
+    if (!quote || !Number.isFinite(quote.sizeUsd) || quote.sizeUsd <= 0) {
+      continue;
+    }
+
+    const effectiveDev =
+      quote.deviationPct !== undefined && quote.deviationPct !== null
+        ? quote.deviationPct
+        : quote.impactPct;
+
     if (
-      !quote ||
-      !Number.isFinite(quote.sizeUsd) ||
-      quote.sizeUsd <= 0 ||
-      quote.impactPct === null ||
-      quote.impactPct === undefined ||
-      !Number.isFinite(quote.impactPct) ||
-      quote.impactPct < 0
+      effectiveDev === null ||
+      effectiveDev === undefined ||
+      !Number.isFinite(effectiveDev)
     ) {
       continue;
     }
 
+    const absDev = Math.abs(effectiveDev);
+    if (quote.sizeUsd < smallestQuoteSize) {
+      smallestQuoteSize = quote.sizeUsd;
+      smallestQuoteAbsDev = absDev;
+    }
+
     const poolRatioPct = computePoolImpactRatio(quote.sizeUsd, reserveUsd);
-    if (quote.impactPct <= maxImpactPct && poolRatioPct <= 2) {
-      if (quote.sizeUsd > bestSizeUsd) {
-        bestSizeUsd = quote.sizeUsd;
-        bestImpactPct = quote.impactPct;
-      }
+    const status = classifyLadderRowStatus(effectiveDev, poolRatioPct);
+
+    if (status === "PASS" && absDev <= maxImpactPct && quote.sizeUsd > bestSizeUsd) {
+      bestSizeUsd = quote.sizeUsd;
     }
   }
 
@@ -148,13 +191,15 @@ export function recommendSafeMaxSizeUsd(
     return { safeMaxSizeUsd: 0, riskTier: "AVOID" };
   }
 
+  const vol = Number.isFinite(realizedVolatilityPct) ? realizedVolatilityPct : 0;
+
   let riskTier: RiskTier;
-  if (bestImpactPct <= 0.5) {
-    riskTier = "LOW";
-  } else if (bestImpactPct <= 1.0) {
+  if (bestSizeUsd <= 500 || vol >= 4.0 || smallestQuoteAbsDev > 3.0) {
+    riskTier = "HIGH";
+  } else if (bestSizeUsd <= 2500 || vol >= 1.5 || smallestQuoteAbsDev > 1.0) {
     riskTier = "MODERATE";
   } else {
-    riskTier = "HIGH";
+    riskTier = "LOW";
   }
 
   return { safeMaxSizeUsd: bestSizeUsd, riskTier };

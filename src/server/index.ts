@@ -2,6 +2,7 @@ import dotenv from "dotenv";
 import express from "express";
 import path from "node:path";
 import {
+  classifyLadderRowStatus,
   computePoolImpactRatio,
   computeQuoteDeviationPct,
   computeRealizedVolatilityPct,
@@ -12,14 +13,21 @@ import {
   fetchMegafilterPools,
   fetchPoolOhlcvMinute,
   fetchSolanaTokenDecimals,
+  fetchXStocksPools,
   parseMegafilterPools,
   type ParsedPool,
 } from "./coingecko.js";
-import { fetchJupiterOrder } from "./jupiter.js";
+import {
+  buildOrderWithTaker,
+  executeSignedOrder,
+  fetchJupiterOrder,
+  JupiterOrderError,
+} from "./jupiter.js";
 
 dotenv.config({ path: path.resolve(process.cwd(), ".env.local") });
 
 const app = express();
+app.use(express.json());
 const PORT = 3001;
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const USDC_DECIMALS = 6;
@@ -47,15 +55,7 @@ app.get("/api/pools", async (req, res) => {
     let pools: ParsedPool[] = [];
 
     if (category === "xstocks") {
-      const response = await fetchMegafilterPools({
-        page: 1,
-        sort: "h24_volume_usd_desc",
-        quoteTokenPreset: "rwa_stock",
-        checks: null,
-      });
-      pools = parseMegafilterPools(response).sort(
-        (a, b) => b.volume24hUsd - a.volume24hUsd,
-      );
+      pools = await fetchXStocksPools();
     } else {
       const response = await fetchMegafilterPools({
         page: 1,
@@ -138,12 +138,7 @@ app.get("/api/analyze", async (req, res) => {
               ? Math.abs(Number(order.priceImpactPct))
               : Math.abs(deviationPct);
 
-          let status: "PASS" | "CAUTION" | "AVOID" = "PASS";
-          if (impactPct > 1.5 || poolImpactRatioPct > 2) {
-            status = "AVOID";
-          } else if (impactPct > 0.5 || poolImpactRatioPct > 1) {
-            status = "CAUTION";
-          }
+          const status = classifyLadderRowStatus(deviationPct, poolImpactRatioPct);
 
           return {
             sizeUsd,
@@ -173,11 +168,14 @@ app.get("/api/analyze", async (req, res) => {
     const ladderQuotes: LadderQuote[] = ladder.map((row) => ({
       sizeUsd: row.sizeUsd,
       impactPct: row.impactPct,
+      deviationPct: row.deviationPct,
     }));
 
     const { safeMaxSizeUsd, riskTier } = recommendSafeMaxSizeUsd(
       ladderQuotes,
       reserveUsd,
+      1.5,
+      volatilityPct,
     );
 
     const closes = ohlcv
@@ -198,6 +196,78 @@ app.get("/api/analyze", async (req, res) => {
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Analysis failed";
+    res.status(502).json({ error: message });
+  }
+});
+
+app.post("/api/order", async (req, res) => {
+  const { inputMint, outputMint, amountUsd, taker } = req.body as {
+    inputMint?: string;
+    outputMint?: string;
+    amountUsd?: number;
+    taker?: string;
+  };
+
+  if (!inputMint || !outputMint || !taker || !Number.isFinite(amountUsd) || (amountUsd ?? 0) <= 0) {
+    res.status(400).json({ error: "inputMint, outputMint, taker, and positive amountUsd are required" });
+    return;
+  }
+
+  const atomicUsdc = Math.round((amountUsd as number) * 10 ** USDC_DECIMALS);
+
+  try {
+    const order = await buildOrderWithTaker({
+      inputMint,
+      outputMint,
+      amount: atomicUsdc,
+      taker,
+    });
+
+    res.json({
+      requestId: order.requestId ?? "",
+      transaction: order.transaction,
+      inAmount: order.inAmount,
+      outAmount: order.outAmount,
+      router: order.router ?? "jupiter",
+      feeBps: order.feeBps ?? 0,
+      gasless: order.gasless ?? false,
+    });
+  } catch (err: unknown) {
+    if (err instanceof JupiterOrderError) {
+      res.status(400).json({
+        error: err.message,
+        errorCode: err.errorCode ?? null,
+        router: err.router ?? null,
+      });
+      return;
+    }
+    const message = err instanceof Error ? err.message : "Failed to build Jupiter order";
+    res.status(502).json({ error: message });
+  }
+});
+
+app.post("/api/execute", async (req, res) => {
+  const { signedTransaction, requestId } = req.body as {
+    signedTransaction?: string;
+    requestId?: string;
+  };
+
+  if (!signedTransaction || !requestId) {
+    res.status(400).json({ error: "signedTransaction and requestId are required" });
+    return;
+  }
+
+  try {
+    const result = await executeSignedOrder({ signedTransaction, requestId });
+    res.json({
+      status: result.status,
+      signature: result.signature ?? null,
+      slot: result.slot ?? null,
+      error: result.error ?? null,
+      code: result.code ?? null,
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Failed to execute Jupiter order";
     res.status(502).json({ error: message });
   }
 });

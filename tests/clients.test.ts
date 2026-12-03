@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchMegafilterPools, fetchPoolOhlcvMinute } from "../src/server/coingecko.js";
-import { executeJupiterOrder, fetchJupiterOrder } from "../src/server/jupiter.js";
+import {
+  buildOrderWithTaker,
+  executeJupiterOrder,
+  fetchJupiterOrder,
+  JupiterOrderError,
+} from "../src/server/jupiter.js";
 
 describe("CoinGecko Pro Onchain client", () => {
   beforeEach(() => {
@@ -160,5 +165,37 @@ describe("Jupiter Swap v2 client", () => {
       signedTransaction: "base64tx",
       requestId: "req-1",
     });
+  });
+
+  it("throws JupiterOrderError with errorCode when /swap/v2/order returns empty transaction", async () => {
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        inAmount: "1000000",
+        outAmount: "50000000",
+        router: "iris",
+        transaction: "",
+        errorCode: 1,
+        errorMessage: "Insufficient funds",
+      }),
+    } as Response);
+
+    await expect(
+      buildOrderWithTaker(
+        {
+          inputMint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          outputMint: "So11111111111111111111111111111111111111112",
+          amount: 1000000,
+          taker: "11111111111111111111111111111111",
+        },
+        mockFetch as unknown as typeof fetch,
+      ),
+    ).rejects.toMatchObject({
+      name: "JupiterOrderError",
+      message: "Insufficient funds",
+      errorCode: 1,
+      router: "iris",
+    });
+    expect(JupiterOrderError).toBeDefined();
   });
 });

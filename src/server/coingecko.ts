@@ -236,3 +236,76 @@ export async function fetchPoolOhlcvMinute(
   const payload = (await response.json()) as OhlcvResponse;
   return payload?.data?.attributes?.ohlcv_list ?? [];
 }
+
+const XSTOCK_SYMBOLS = [
+  "TSLAX",
+  "NVDAX",
+  "AAPLX",
+  "SPYX",
+  "MSTRX",
+  "BRK.BX",
+  "AMZNX",
+  "GOOGLX",
+  "METAX",
+  "QQQX",
+];
+
+const ALLOWED_XSTOCK_QUOTES = new Set(["USDC", "USDT", "SOL", "WSOL"]);
+
+export async function searchSolanaPools(
+  query: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<MegafilterResponse> {
+  const apiKey = getCoinGeckoApiKey();
+  const url = new URL(`${COINGECKO_BASE_URL}/onchain/search/pools`);
+  url.searchParams.set("query", query);
+  url.searchParams.set("network", "solana");
+  url.searchParams.set("include", "base_token,quote_token,dex");
+
+  const response = await fetchImpl(url.toString(), {
+    method: "GET",
+    headers: {
+      accept: "application/json",
+      "x-cg-pro-api-key": apiKey,
+    },
+  });
+
+  if (!response.ok) {
+    throw new Error(`CoinGecko search pools request failed with status ${response.status}`);
+  }
+
+  return (await response.json()) as MegafilterResponse;
+}
+
+export async function fetchXStocksPools(
+  fetchImpl: typeof fetch = fetch,
+): Promise<ParsedPool[]> {
+  const queries = ["TSLAx", "NVDAx", "AAPLx", "SPYx", "MSTRx", "BRK.Bx", "AMZNx", "GOOGLx", "METAx", "QQQx"];
+  const results = await Promise.allSettled(
+    queries.map((q) => searchSolanaPools(q, fetchImpl)),
+  );
+
+  const byBaseMint = new Map<string, ParsedPool>();
+
+  for (const res of results) {
+    if (res.status !== "fulfilled") continue;
+    const parsed = parseMegafilterPools(res.value);
+    for (const pool of parsed) {
+      const upperBase = pool.symbol.toUpperCase();
+      if (!XSTOCK_SYMBOLS.includes(upperBase)) continue;
+
+      const pairParts = pool.poolName.split("/").map((s) => s.trim().toUpperCase());
+      const quoteSym = pairParts[1]?.split(/\s+/)[0] ?? "";
+      if (quoteSym && !ALLOWED_XSTOCK_QUOTES.has(quoteSym)) continue;
+
+      const existing = byBaseMint.get(pool.baseTokenAddress);
+      if (!existing || pool.reserveInUsd > existing.reserveInUsd) {
+        byBaseMint.set(pool.baseTokenAddress, pool);
+      }
+    }
+  }
+
+  return Array.from(byBaseMint.values()).sort(
+    (a, b) => b.volume24hUsd - a.volume24hUsd,
+  );
+}

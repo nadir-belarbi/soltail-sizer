@@ -17,9 +17,12 @@ export interface JupiterOrderResponse {
   outAmount: string;
   router?: string;
   feeBps?: number;
+  gasless?: boolean;
   priceImpactPct?: string | number;
   transaction: string | null;
   requestId?: string;
+  errorCode?: number | string;
+  errorMessage?: string;
 }
 
 export interface JupiterExecuteParams {
@@ -31,6 +34,8 @@ export interface JupiterExecuteResponse {
   status: "Success" | "Failed";
   signature?: string;
   slot?: string;
+  error?: string;
+  code?: number | string;
 }
 
 function getJupiterApiKey(): string {
@@ -95,4 +100,43 @@ export async function executeJupiterOrder(
   }
 
   return (await response.json()) as JupiterExecuteResponse;
+}
+
+export class JupiterOrderError extends Error {
+  errorCode?: number | string;
+  router?: string;
+
+  constructor(message: string, errorCode?: number | string, router?: string) {
+    super(message);
+    this.name = "JupiterOrderError";
+    this.errorCode = errorCode;
+    this.router = router;
+  }
+}
+
+export async function buildOrderWithTaker(
+  params: {
+    inputMint: string;
+    outputMint: string;
+    amount: string | number;
+    taker: string;
+  },
+  fetchImpl: typeof fetch = fetch,
+): Promise<JupiterOrderResponse> {
+  const order = await fetchJupiterOrder(params, fetchImpl);
+  if (!order.transaction || order.transaction.trim() === "") {
+    throw new JupiterOrderError(
+      order.errorMessage ?? "Jupiter returned an empty transaction",
+      order.errorCode,
+      order.router,
+    );
+  }
+  return order;
+}
+
+export async function executeSignedOrder(
+  params: JupiterExecuteParams,
+  fetchImpl: typeof fetch = fetch,
+): Promise<JupiterExecuteResponse> {
+  return executeJupiterOrder(params, fetchImpl);
 }

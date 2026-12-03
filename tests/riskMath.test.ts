@@ -87,14 +87,26 @@ describe("recommendSafeMaxSizeUsd", () => {
     expect(result).toEqual({ safeMaxSizeUsd: 1_500, riskTier: "MODERATE" });
   });
 
-  it("assigns LOW, HIGH, and AVOID tiers appropriately", () => {
+  it("assigns LOW, MODERATE, HIGH, and AVOID tiers appropriately", () => {
+    // LOW: safeMaxSizeUsd > 2500 AND vol < 1.5% AND smallest |dev| <= 1.0%
     expect(
-      recommendSafeMaxSizeUsd([{ sizeUsd: 500, impactPct: 0.4 }], 100_000),
-    ).toEqual({ safeMaxSizeUsd: 500, riskTier: "LOW" });
+      recommendSafeMaxSizeUsd([{ sizeUsd: 5_000, deviationPct: 0.4 }], 1_000_000, 1.5, 0.8),
+    ).toEqual({ safeMaxSizeUsd: 5_000, riskTier: "LOW" });
 
+    // MODERATE: safeMaxSizeUsd <= 2500
     expect(
-      recommendSafeMaxSizeUsd([{ sizeUsd: 1_000, impactPct: 1.3 }], 100_000),
-    ).toEqual({ safeMaxSizeUsd: 1_000, riskTier: "HIGH" });
+      recommendSafeMaxSizeUsd([{ sizeUsd: 1_500, deviationPct: 0.4 }], 100_000, 1.5, 0.5),
+    ).toEqual({ safeMaxSizeUsd: 1_500, riskTier: "MODERATE" });
+
+    // HIGH: realizedVolatilityPct >= 4.0% even if safeMaxSizeUsd > 2500
+    expect(
+      recommendSafeMaxSizeUsd([{ sizeUsd: 5_000, deviationPct: 0.4 }], 1_000_000, 1.5, 4.2),
+    ).toEqual({ safeMaxSizeUsd: 5_000, riskTier: "HIGH" });
+
+    // HIGH: safeMaxSizeUsd <= 500
+    expect(
+      recommendSafeMaxSizeUsd([{ sizeUsd: 500, deviationPct: 0.4 }], 100_000, 1.5, 0.2),
+    ).toEqual({ safeMaxSizeUsd: 500, riskTier: "HIGH" });
 
     expect(recommendSafeMaxSizeUsd([], 100_000)).toEqual({
       safeMaxSizeUsd: 0,

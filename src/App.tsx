@@ -1,5 +1,27 @@
+import { useWallet } from "@solana/wallet-adapter-react";
+import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
+import { VersionedTransaction } from "@solana/web3.js";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { RiskTier } from "./lib/riskMath.js";
+
+const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+
+function base64ToUint8Array(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
 
 interface PoolItem {
   poolAddress: string;
@@ -136,6 +158,8 @@ function OhlcvSparkline({ closes }: { closes: number[] }) {
 }
 
 export default function App() {
+  const { publicKey, signTransaction } = useWallet();
+
   const [category, setCategory] = useState<"xstocks" | "longtail">("xstocks");
   const [pools, setPools] = useState<PoolItem[]>([]);
   const [poolsLoading, setPoolsLoading] = useState(false);
@@ -147,6 +171,13 @@ export default function App() {
   const [analysisLoading, setAnalysisLoading] = useState(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [customSizeInput, setCustomSizeInput] = useState("");
+
+  const [execSizeUsd, setExecSizeUsd] = useState<number>(5);
+  const [riskConfirmed, setRiskConfirmed] = useState(false);
+  const [execStatus, setExecStatus] = useState<string | null>(null);
+  const [execError, setExecError] = useState<string | null>(null);
+  const [txSignature, setTxSignature] = useState<string | null>(null);
+  const [executing, setExecuting] = useState(false);
 
   const loadPools = useCallback(async (cat: "xstocks" | "longtail") => {
     setPoolsLoading(true);
@@ -238,6 +269,82 @@ export default function App() {
     }
   };
 
+  const exceedsSafeMax =
+    analysis !== null &&
+    (analysis.riskTier === "AVOID" || execSizeUsd > analysis.safeMaxSizeUsd);
+
+  const handleExecuteSwap = async () => {
+    if (!selectedPool || !publicKey || !signTransaction) return;
+    if (execSizeUsd <= 0 || !Number.isFinite(execSizeUsd)) return;
+    if (exceedsSafeMax && !riskConfirmed) return;
+
+    setExecuting(true);
+    setExecError(null);
+    setTxSignature(null);
+    setExecStatus("Building Jupiter Order");
+
+    try {
+      const orderRes = await fetch("/api/order", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          inputMint: USDC_MINT,
+          outputMint: selectedPool.baseTokenAddress,
+          amountUsd: execSizeUsd,
+          taker: publicKey.toBase58(),
+        }),
+      });
+
+      const orderData = (await orderRes.json()) as {
+        requestId?: string;
+        transaction?: string;
+        error?: string;
+        errorCode?: number | string;
+      };
+
+      if (!orderRes.ok || !orderData.transaction || !orderData.requestId) {
+        throw new Error(
+          orderData.error ?? `Failed to build order (HTTP ${orderRes.status})`,
+        );
+      }
+
+      setExecStatus("Waiting for Wallet Signature");
+      const tx = VersionedTransaction.deserialize(
+        base64ToUint8Array(orderData.transaction),
+      );
+      const signedTx = await signTransaction(tx);
+      const signedBase64 = uint8ArrayToBase64(signedTx.serialize());
+
+      setExecStatus("Landing Transaction");
+      const execRes = await fetch("/api/execute", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          signedTransaction: signedBase64,
+          requestId: orderData.requestId,
+        }),
+      });
+
+      const execData = (await execRes.json()) as {
+        status?: "Success" | "Failed";
+        signature?: string;
+        error?: string;
+      };
+
+      if (!execRes.ok || execData.status !== "Success" || !execData.signature) {
+        throw new Error(execData.error ?? "Transaction execution failed");
+      }
+
+      setExecStatus("Confirmed");
+      setTxSignature(execData.signature);
+    } catch (err: unknown) {
+      setExecStatus(null);
+      setExecError(err instanceof Error ? err.message : "Execution failed");
+    } finally {
+      setExecuting(false);
+    }
+  };
+
   return (
     <div className="flex min-h-screen flex-col bg-slate-950 text-slate-100">
       {/* Header */}
@@ -252,14 +359,17 @@ export default function App() {
               Solana Mainnet
             </span>
           </div>
-          <a
-            href="https://www.coingecko.com/en/api"
-            target="_blank"
-            rel="noreferrer"
-            className="text-xs font-medium text-slate-400 transition hover:text-emerald-400"
-          >
-            Data powered by CoinGecko API
-          </a>
+          <div className="flex items-center gap-3">
+            <a
+              href="https://www.coingecko.com/en/api"
+              target="_blank"
+              rel="noreferrer"
+              className="hidden text-xs font-medium text-slate-400 transition hover:text-emerald-400 sm:inline"
+            >
+              Data powered by CoinGecko API
+            </a>
+            <WalletMultiButton />
+          </div>
         </div>
       </header>
 
@@ -510,14 +620,123 @@ export default function App() {
               {/* Sparkline */}
               <OhlcvSparkline closes={analysis?.closes ?? []} />
 
-              {/* Phase 4 Placeholder CTA */}
-              <button
-                type="button"
-                disabled
-                className="w-full cursor-not-allowed rounded-xl border border-slate-700 bg-slate-800/60 px-4 py-3 text-sm font-semibold text-slate-400"
-              >
-                Execute Safe Size (Wallet Integration in Phase 4)
-              </button>
+              {/* Phase 4 Interactive Execution Panel */}
+              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-white">
+                    Execute Swap (USDC → {selectedPool.symbol})
+                  </h3>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[1, 5].map((amt) => (
+                      <button
+                        key={amt}
+                        type="button"
+                        onClick={() => {
+                          setExecSizeUsd(amt);
+                          setRiskConfirmed(false);
+                        }}
+                        className={`rounded-md border px-2.5 py-1 text-xs font-semibold tabular-nums transition ${
+                          execSizeUsd === amt
+                            ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-300"
+                            : "border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-600"
+                        }`}
+                      >
+                        ${amt}
+                      </button>
+                    ))}
+                    {analysis && analysis.safeMaxSizeUsd > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExecSizeUsd(analysis.safeMaxSizeUsd);
+                          setRiskConfirmed(false);
+                        }}
+                        className={`rounded-md border px-2.5 py-1 text-xs font-semibold tabular-nums transition ${
+                          execSizeUsd === analysis.safeMaxSizeUsd
+                            ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-300"
+                            : "border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-600"
+                        }`}
+                      >
+                        Safe Max ({formatCompactUsd(analysis.safeMaxSizeUsd)})
+                      </button>
+                    )}
+                    <input
+                      type="number"
+                      min="0.01"
+                      step="any"
+                      value={execSizeUsd}
+                      onChange={(e) => {
+                        setExecSizeUsd(Number(e.target.value));
+                        setRiskConfirmed(false);
+                      }}
+                      className="w-24 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs tabular-nums text-white focus:border-emerald-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {exceedsSafeMax && (
+                  <div className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
+                    <div className="font-semibold">
+                      Warning: Order size exceeds Safe Max ({formatCompactUsd(analysis?.safeMaxSizeUsd ?? 0)}) or pool is marked AVOID.
+                    </div>
+                    <label className="mt-2 flex cursor-pointer items-center gap-2 text-amber-100">
+                      <input
+                        type="checkbox"
+                        checked={riskConfirmed}
+                        onChange={(e) => setRiskConfirmed(e.target.checked)}
+                        className="rounded border-amber-400"
+                      />
+                      I understand the slippage/liquidity risk and want to proceed.
+                    </label>
+                  </div>
+                )}
+
+                {execStatus && (
+                  <div className="mb-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+                    Status: <span className="font-semibold">{execStatus}</span>
+                    {txSignature && (
+                      <div className="mt-1">
+                        <a
+                          href={`https://solscan.io/tx/${txSignature}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="underline hover:text-emerald-200"
+                        >
+                          View on Solscan: {txSignature.slice(0, 12)}...
+                        </a>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {execError && (
+                  <div className="mb-3 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                    {execError}
+                  </div>
+                )}
+
+                {!publicKey ? (
+                  <div className="rounded-lg border border-slate-800 bg-slate-950/70 px-4 py-3 text-center text-xs text-slate-400">
+                    Connect your Solana wallet in the header to sign and execute swaps.
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={
+                      executing ||
+                      execSizeUsd <= 0 ||
+                      !Number.isFinite(execSizeUsd) ||
+                      (exceedsSafeMax && !riskConfirmed)
+                    }
+                    onClick={() => void handleExecuteSwap()}
+                    className="w-full rounded-xl bg-emerald-500 px-4 py-3 text-sm font-bold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500"
+                  >
+                    {executing
+                      ? execStatus ?? "Executing..."
+                      : `Execute $${execSizeUsd.toLocaleString("en-US")} Swap via Jupiter v2`}
+                  </button>
+                )}
+              </div>
             </>
           )}
         </section>
