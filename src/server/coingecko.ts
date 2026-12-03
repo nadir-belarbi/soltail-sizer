@@ -10,8 +10,10 @@ export interface MegafilterParams {
   page?: number;
   sort?: "h24_volume_usd_desc" | "m5_trending";
   reserveInUsdMin?: number;
+  reserveInUsdMax?: number;
   h24VolumeUsdMin?: number;
   quoteTokenPreset?: string;
+  checks?: string | null;
 }
 
 export interface CoinGeckoResource {
@@ -33,7 +35,9 @@ export interface ParsedPool {
   symbol: string;
   decimals: number | null;
   reserveInUsd: number;
+  volume24hUsd: number;
   baseTokenPriceUsd: number;
+  dexName: string;
 }
 
 export interface OhlcvResponse {
@@ -69,10 +73,15 @@ export async function fetchMegafilterPools(
   url.searchParams.set("networks", "solana");
   url.searchParams.set("include", "base_token,quote_token,dex");
   url.searchParams.set("sort", params.sort ?? "h24_volume_usd_desc");
-  url.searchParams.set("checks", "good_gt_score,on_coingecko");
+  if (params.checks !== null) {
+    url.searchParams.set("checks", params.checks ?? "good_gt_score,on_coingecko");
+  }
 
   if (params.reserveInUsdMin !== undefined) {
     url.searchParams.set("reserve_in_usd_min", String(params.reserveInUsdMin));
+  }
+  if (params.reserveInUsdMax !== undefined) {
+    url.searchParams.set("reserve_in_usd_max", String(params.reserveInUsdMax));
   }
   if (params.h24VolumeUsdMin !== undefined) {
     url.searchParams.set("h24_volume_usd_min", String(params.h24VolumeUsdMin));
@@ -156,7 +165,13 @@ export function parseMegafilterPools(response: MegafilterResponse): ParsedPool[]
     const decimals = Number.isInteger(decimalsNum) && decimalsNum >= 0 ? decimalsNum : null;
 
     const reserveInUsd = Number(attrs.reserve_in_usd ?? 0);
+    const volumeUsdObj = attrs.volume_usd as { h24?: string | number } | undefined;
+    const volume24hUsd = Number(volumeUsdObj?.h24 ?? 0);
     const baseTokenPriceUsd = Number(attrs.base_token_price_usd ?? 0);
+
+    const dexId = item.relationships?.dex?.data?.id ?? "";
+    const dexResource = includedMap.get(dexId);
+    const dexName = String(dexResource?.attributes?.name ?? (dexId || "Solana DEX"));
 
     if (!poolAddress || !baseTokenAddress) {
       continue;
@@ -169,7 +184,9 @@ export function parseMegafilterPools(response: MegafilterResponse): ParsedPool[]
       symbol,
       decimals,
       reserveInUsd: Number.isFinite(reserveInUsd) ? reserveInUsd : 0,
+      volume24hUsd: Number.isFinite(volume24hUsd) ? volume24hUsd : 0,
       baseTokenPriceUsd: Number.isFinite(baseTokenPriceUsd) ? baseTokenPriceUsd : 0,
+      dexName,
     });
   }
 
