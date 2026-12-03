@@ -16,7 +16,7 @@ A pre-trade execution and position-sizing workbench for Solana long-tail tokens 
 - Auth Header: `x-cg-pro-api-key: <COINGECKO_API_KEY>`
 - Pool Discovery (Tokenized Stocks & Long-Tail):
   - `GET /onchain/pools/megafilter`
-  - Key params: `networks=solana`, `include=base_token,quote_token,dex`, `sort=h24_volume_usd_desc` (or `m5_trending`), `reserve_usd_min`, `volume_24h_usd_min`, `checks=good_gt_score,on_coingecko` (do NOT use `no_honeypot`, as it is unsupported on Solana).
+  - Key params: `page=1`, `networks=solana`, `include=base_token,quote_token,dex`, `sort=h24_volume_usd_desc` (or `m5_trending`), `reserve_in_usd_min`, `h24_volume_usd_min`, `checks=good_gt_score,on_coingecko` (do NOT use `no_honeypot`, as it is unsupported on Solana).
   - For tokenized stocks tab, pass `quote_token_preset=rwa_stock` or filter trending Solana pools.
 - Pool OHLCV Volatility:
   - `GET /onchain/networks/solana/pools/{pool_address}/ohlcv/minute?aggregate=5&limit=60&currency=usd`
