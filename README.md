@@ -2,9 +2,6 @@
 
 A pre-trade execution and position-sizing workbench for Solana long-tail tokens and tokenized stocks (**xStocks / RWA pools**). Traders inspect real pool liquidity depth, 5-minute realized volatility, and multi-size **Jupiter Swap v2** execution impact before signing a single Solana transaction.
 
-- **Live Demo URL:** `https://your-site.netlify.app` *(replace after Netlify deploy)*
-- **Demo Video URL (<= 3 min):** `https://your-video-link` *(replace before submission)*
-
 ---
 
 ## Why SolTail Sizer
